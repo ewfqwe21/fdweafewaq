@@ -1,0 +1,385 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Camera = workspace.CurrentCamera
+local LocalPlayer = Players.LocalPlayer
+
+-- Очистка старой сессии
+local _G = _G or {}
+if _G.CleanPhantomSuite then 
+    pcall(_G.CleanPhantomSuite) 
+end
+
+-- ====================================================================
+-- НАСТРОЙКИ
+-- ====================================================================
+local Config = {
+    EspPlayers = true,
+    EspBots = true,
+    ShowSkeleton = true,
+    ShowHealth = true,
+    ShowWeapons = true,
+    ShowLookDirection = true,
+    MenuVisible = true,
+}
+
+local ColorPresets = {
+    Color3.fromRGB(240, 240, 245), -- 1: Белый
+    Color3.fromRGB(255, 65, 65),   -- 2: Красный
+    Color3.fromRGB(65, 255, 130),  -- 3: Зеленый
+    Color3.fromRGB(65, 165, 255),  -- 4: Синий
+    Color3.fromRGB(255, 215, 65),  -- 5: Желтый
+    Color3.fromRGB(190, 95, 255),  -- 6: Фиолетовый
+}
+
+local PlayerColorIdx = 4  
+local BotColorIdx = 2     
+local FriendColorIdx = 3  
+local LookColorIdx = 5    
+
+local MenuOptions = {
+    {Name = "REAL PLAYERS ESP", Type = "Toggle", Var = "EspPlayers"},
+    {Name = "AI BOTS ESP", Type = "Toggle", Var = "EspBots"},
+    {Name = "DYNAMIC SKELETON (<200M)", Type = "Toggle", Var = "ShowSkeleton"},
+    {Name = "LOOK DIRECTION LINE", Type = "Toggle", Var = "ShowLookDirection"},
+    {Name = "HEALTH STATUS BAR", Type = "Toggle", Var = "ShowHealth"},
+    {Name = "WEAPON DETECTOR", Type = "Toggle", Var = "ShowWeapons"},
+    {Name = "CUSTOM: PLAYER COLOR", Type = "Cycle", Var = "PlayerColorIdx"},
+    {Name = "CUSTOM: NPC BOT COLOR", Type = "Cycle", Var = "BotColorIdx"},
+    {Name = "CUSTOM: FRIEND COLOR", Type = "Cycle", Var = "FriendColorIdx"},
+    {Name = "CUSTOM: LOOK LINE COLOR", Type = "Cycle", Var = "LookColorIdx"}
+}
+
+local Player_Storage = {}
+local FriendCache = {}
+local TargetFolder = nil
+local Enabled = true
+
+local BONE_PAIRS = {
+    {"Head", "UpperTorso"}, {"UpperTorso", "LowerTorso"},
+    {"UpperTorso", "LeftUpperArm"}, {"LeftUpperArm", "LeftLowerArm"},
+    {"UpperTorso", "RightUpperArm"}, {"RightUpperArm", "RightLowerArm"},
+    {"LowerTorso", "LeftUpperLeg"}, {"LeftUpperLeg", "LeftLowerLeg"},
+    {"LowerTorso", "RightUpperLeg"}, {"RightUpperLeg", "RightLowerLeg"},
+    {"Head", "Torso"}, {"Torso", "Left Arm"}, {"Torso", "Right Arm"},
+    {"Torso", "Left Leg"}, {"Torso", "Right Leg"}
+}
+
+-- Быстрый поиск папки
+local function AutoFindFolder()
+    local allWorkspace = workspace:GetChildren()
+    for i = 1, #allWorkspace do
+        local obj = allWorkspace[i]
+        if (obj:IsA("Folder") or obj:IsA("Model")) and obj:FindFirstChild("NPCs") then
+            return obj
+        end
+    end
+    return nil
+end
+
+TargetFolder = AutoFindFolder()
+
+-- ====================================================================
+-- МЕНЮ (МЫШЬ ПОЛНОСТЬЮ СВОБОДНА)
+-- ====================================================================
+local MenuRender = {
+    Background = Drawing.new("Square"), Title = Drawing.new("Text"),
+    Lines = {}, Values = {}, Hitboxes = {}, Corners = {}
+}
+
+local MenuPos = Vector2.new(120, 160)
+local MenuSize = Vector2.new(350, #MenuOptions * 22 + 50)
+
+local function DrawRoundedRect(pos, size, radius, color)
+    local t = {Drawing.new("Line"), Drawing.new("Line"), Drawing.new("Line"), Drawing.new("Line")}
+    t[1].From = pos + Vector2.new(radius, 0); t[1].To = pos + Vector2.new(size.X - radius, 0)
+    t[2].From = pos + Vector2.new(radius, size.Y); t[2].To = pos + Vector2.new(size.X - radius, size.Y)
+    t[3].From = pos + Vector2.new(0, radius); t[3].To = pos + Vector2.new(0, size.Y - radius)
+    t[4].From = pos + Vector2.new(size.X, radius); t[4].To = pos + Vector2.new(size.X, size.Y - radius)
+    for _, line in ipairs(t) do
+        line.Thickness = 1.2; line.Color = color; line.Transparency = 0.5; table.insert(MenuRender.Corners, line)
+    end
+end
+
+local function InitMenu()
+    MenuRender.Background.Filled = true; MenuRender.Background.Color = Color3.fromRGB(8, 8, 10); MenuRender.Background.Transparency = 0.35
+    MenuRender.Background.Size = MenuSize; MenuRender.Background.Position = MenuPos
+    DrawRoundedRect(MenuPos, MenuSize, 6, Color3.fromRGB(220, 220, 230))
+    
+    MenuRender.Title.Text = "PHANTOM // CONFIG HUD"
+    MenuRender.Title.Size = 13; MenuRender.Title.Font = Drawing.Fonts.Monospace; MenuRender.Title.Color = Color3.fromRGB(255, 255, 255)
+    MenuRender.Title.Position = MenuPos + Vector2.new(18, 14); MenuRender.Title.Outline = true
+    
+    for i = 1, #MenuOptions do
+        local t = Drawing.new("Text"); t.Size = 13; t.Font = Drawing.Fonts.Monospace; t.Outline = true; t.Position = MenuPos + Vector2.new(20, 20 + (i * 22))
+        MenuRender.Lines[i] = t
+        local v = Drawing.new("Text"); v.Size = 13; v.Font = Drawing.Fonts.Monospace; v.Outline = true; v.Position = MenuPos + Vector2.new(250, 20 + (i * 22))
+        MenuRender.Values[i] = v
+        MenuRender.Hitboxes[i] = { Min = t.Position - Vector2.new(5, 2), Max = v.Position + Vector2.new(80, 18) }
+    end
+end
+
+local function UpdateMenuVisual()
+    local visible = Config.MenuVisible
+    MenuRender.Background.Visible = visible; MenuRender.Title.Visible = visible
+    for _, corner in ipairs(MenuRender.Corners) do corner.Visible = visible end
+    
+    for i = 1, #MenuOptions do
+        local line = MenuRender.Lines[i]; local val = MenuRender.Values[i]
+        line.Visible = visible; val.Visible = visible
+        if visible then
+            local opt = MenuOptions[i]; line.Text = opt.Name; line.Color = Color3.fromRGB(235, 235, 240)
+            if opt.Type == "Toggle" then
+                val.Text = Config[opt.Var] and "[ ON ]" or "[ OFF ]"
+                val.Color = Config[opt.Var] and Color3.fromRGB(65, 255, 130) or Color3.fromRGB(160, 160, 165)
+            elseif opt.Type == "Cycle" then
+                local idx = 1
+                if opt.Var == "PlayerColorIdx" then idx = PlayerColorIdx
+                elseif opt.Var == "BotColorIdx" then idx = BotColorIdx
+                elseif opt.Var == "FriendColorIdx" then idx = FriendColorIdx
+                elseif opt.Var == "LookColorIdx" then idx = LookColorIdx end
+                val.Text = string.format("[ CLR %d ]", idx); val.Color = ColorPresets[idx]
+            end
+        end
+    end
+end
+
+-- ====================================================================
+-- ESP ОБРАБОТЧИК
+-- ====================================================================
+local function CreatePlayerESP(model)
+    if Player_Storage[model] then return end
+    local d = {
+        boxOutline = Drawing.new("Square"), box = Drawing.new("Square"),
+        text = Drawing.new("Text"), hpText = Drawing.new("Text"),
+        healthBar = Drawing.new("Line"), lookLine = Drawing.new("Line"), bones = {}
+    }
+    d.boxOutline.Thickness = 3; d.boxOutline.Filled = false; d.boxOutline.Transparency = 0.4; d.boxOutline.Color = Color3.new(0,0,0)
+    d.box.Thickness = 1; d.box.Filled = false
+    d.text.Size = 11; d.text.Font = Drawing.Fonts.Monospace; d.text.Center = true; d.text.Outline = true
+    d.hpText.Size = 10; d.hpText.Font = Drawing.Fonts.Monospace; d.hpText.Center = true; d.hpText.Outline = true
+    d.healthBar.Thickness = 2; d.lookLine.Thickness = 1.5
+    for i = 1, #BONE_PAIRS do
+        local l = Drawing.new("Line"); l.Thickness = 1.2; l.Transparency = 0.8
+        table.insert(d.bones, {Line = l, Parts = BONE_PAIRS[i]})
+    end
+    Player_Storage[model] = d
+end
+
+local function CleanSingleESP(drawings)
+    drawings.boxOutline.Visible = false; drawings.box.Visible = false; drawings.text.Visible = false; drawings.healthBar.Visible = false; drawings.hpText.Visible = false; drawings.lookLine.Visible = false
+    for i = 1, #drawings.bones do drawings.bones[i].Line.Visible = false end
+end
+
+local function UpdatePlayerESP(model, isBot)
+    local d = Player_Storage[model]
+    if not d then return end
+    
+    local root = model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("Torso")
+    local head = model:FindFirstChild("Head")
+    local hum = model:FindFirstChildOfClass("Humanoid")
+    
+    if not root or not hum or hum.Health <= 0 then
+        CleanSingleESP(d)
+        return
+    end
+    
+    local allowed = (isBot and Config.EspBots) or (not isBot and Config.EspPlayers)
+    if not allowed then
+        CleanSingleESP(d)
+        return
+    end
+
+    local pos, onScreen = Camera:WorldToViewportPoint(root.Position)
+    
+    if onScreen then
+        local dist = math.floor((Camera.CFrame.Position - root.Position).Magnitude)
+        
+        -- ЛИМИТ НА РЕНДЕР: Игнорируем всё, что дальше 800 метров
+        if dist > 800 then
+            CleanSingleESP(d)
+            return
+        end
+
+        local mainColor = isBot and ColorPresets[BotColorIdx] or ColorPresets[PlayerColorIdx]
+        
+        local plr = Players:GetPlayerFromCharacter(model)
+        if plr and FriendCache[plr.UserId] then
+            mainColor = ColorPresets[FriendColorIdx]
+        end
+        
+        local f = 1 / (dist * math.tan(math.rad(Camera.FieldOfView * 0.5))) * 1000
+        local w, h = math.clamp(4.4 * f, 5, 700), math.clamp(5.8 * f, 5, 900)
+        local tlX, tlY = pos.X - w*0.5, pos.Y - h*0.5
+        
+        -- Скелет только до 200 метров для оптимизации
+        if dist <= 200 and Config.ShowSkeleton then
+            d.boxOutline.Visible = false; d.box.Visible = false
+            for i = 1, #d.bones do
+                local b = d.bones[i]
+                local p1, p2 = model:FindFirstChild(b.Parts[1]), model:FindFirstChild(b.Parts[2])
+                if p1 and p2 then
+                    local v1, os1 = Camera:WorldToViewportPoint(p1.Position)
+                    local v2, os2 = Camera:WorldToViewportPoint(p2.Position)
+                    if os1 and os2 then
+                        b.Line.From = Vector2.new(v1.X, v1.Y); b.Line.To = Vector2.new(v2.X, v2.Y)
+                        b.Line.Color = mainColor; b.Line.Visible = true
+                    else b.Line.Visible = false end
+                else b.Line.Visible = false end
+            end
+        else
+            for i = 1, #d.bones do d.bones[i].Line.Visible = false end
+            d.boxOutline.Size = Vector2.new(w, h); d.boxOutline.Position = Vector2.new(tlX, tlY); d.boxOutline.Visible = true
+            d.box.Size = Vector2.new(w, h); d.box.Position = Vector2.new(tlX, tlY); d.box.Color = mainColor; d.box.Visible = true
+        end
+        
+        if Config.ShowLookDirection and head and dist < 250 then
+            local lookPos, lookOnScreen = Camera:WorldToViewportPoint(head.Position + (head.CFrame.LookVector * 6))
+            local headPos, headOnScreen = Camera:WorldToViewportPoint(head.Position)
+            if lookOnScreen and headOnScreen then
+                d.lookLine.From = Vector2.new(headPos.X, headPos.Y); d.lookLine.To = Vector2.new(lookPos.X, lookPos.Y)
+                d.lookLine.Color = ColorPresets[LookColorIdx]; d.lookLine.Visible = true
+            else d.lookLine.Visible = false end
+        else d.lookLine.Visible = false end
+        
+        if Config.ShowHealth then
+            local p = math.clamp(hum.Health / hum.MaxHealth, 0, 1)
+            d.healthBar.From = Vector2.new(tlX - 6, tlY + h); d.healthBar.To = Vector2.new(tlX - 6, tlY + h - (h * p))
+            d.healthBar.Color = Color3.fromHSV(p * 0.35, 0.9, 0.9); d.healthBar.Visible = true
+            d.hpText.Text = string.format("[HP: %d/%d]", math.floor(hum.Health), math.floor(hum.MaxHealth))
+            d.hpText.Position = Vector2.new(pos.X, tlY - 14); d.hpText.Color = Color3.new(1,1,1); d.hpText.Visible = true
+        else d.healthBar.Visible = false; d.hpText.Visible = false end
+        
+        local metaText = (plr and FriendCache[plr.UserId]) and "[TEAMMATE]" or (isBot and "[BOT AI]" or model.Name:upper())
+        if Config.ShowWeapons and dist < 250 then
+            local tool = model:FindFirstChildOfClass("Tool")
+            metaText = metaText .. " | " .. (tool and tool.Name:upper() or "NONE")
+        end
+        d.text.Text = string.format("%s [%dM]", metaText, dist)
+        d.text.Position = Vector2.new(pos.X, tlY + h + 4); d.text.Color = mainColor; d.text.Visible = true
+    else
+        CleanSingleESP(d)
+    end
+end
+
+-- ====================================================================
+-- ПОТОК ОБНОВЛЕНИЯ (КАЖДЫЙ КАДР БЕЗ ПРОПУСКОВ)
+-- ====================================================================
+local mainConnection = RunService.RenderStepped:Connect(function()
+    if not Enabled then return end
+    
+    local currentFrameModels = {}
+    
+    -- 1. Игроки
+    local plrs = Players:GetPlayers()
+    for i = 1, #plrs do
+        local p = plrs[i]
+        if p ~= LocalPlayer and p.Character then
+            currentFrameModels[p.Character] = true
+            CreatePlayerESP(p.Character)
+            pcall(UpdatePlayerESP, p.Character, false)
+        end
+    end
+    
+    -- 2. Папка ботов
+    if not TargetFolder or not TargetFolder.Parent then
+        TargetFolder = AutoFindFolder()
+    end
+    
+    if TargetFolder then
+        local ents = TargetFolder:GetChildren()
+        for i = 1, #ents do
+            local entity = ents[i]
+            if entity:IsA("Model") and entity.Name ~= "NPCs" and entity.Name ~= "thermalTemplate" and entity ~= LocalPlayer.Character then
+                currentFrameModels[entity] = true
+                CreatePlayerESP(entity)
+                pcall(UpdatePlayerESP, entity, true)
+            end
+        end
+    end
+    
+    -- 3. Быстрая зачистка деспавнов
+    for model, drawings in pairs(Player_Storage) do
+        if not currentFrameModels[model] then
+            CleanSingleESP(drawings)
+        end
+    end
+end)
+
+-- ====================================================================
+-- ИНТЕРФЕЙС И КЛИКИ
+-- ====================================================================
+local CurrentSelectedIdx = 1
+
+local inputConnection = UserInputService.InputBegan:Connect(function(input)
+    if input.KeyCode == Enum.KeyCode.Insert then
+        Config.MenuVisible = not Config.MenuVisible
+        UpdateMenuVisual()
+    end
+    
+    if not Config.MenuVisible then return end
+    
+    if input.KeyCode == Enum.KeyCode.Up then
+        MenuRender.Lines[CurrentSelectedIdx].Color = Color3.fromRGB(235, 235, 240)
+        CurrentSelectedIdx = CurrentSelectedIdx - 1; if CurrentSelectedIdx < 1 then CurrentSelectedIdx = #MenuOptions end
+    elseif input.KeyCode == Enum.KeyCode.Down then
+        MenuRender.Lines[CurrentSelectedIdx].Color = Color3.fromRGB(235, 235, 240)
+        CurrentSelectedIdx = CurrentSelectedIdx + 1; if CurrentSelectedIdx > #MenuOptions then CurrentSelectedIdx = 1 end
+    elseif input.KeyCode == Enum.KeyCode.Left or input.KeyCode == Enum.KeyCode.Right then
+        local opt = MenuOptions[CurrentSelectedIdx]
+        if opt.Type == "Toggle" then Config[opt.Var] = not Config[opt.Var]
+        elseif opt.Type == "Cycle" then
+            local isRight = (input.KeyCode == Enum.KeyCode.Right)
+            if opt.Var == "PlayerColorIdx" then PlayerColorIdx = PlayerColorIdx + (isRight and 1 or -1); if PlayerColorIdx > #ColorPresets then PlayerColorIdx = 1 elseif PlayerColorIdx < 1 then PlayerColorIdx = #ColorPresets end
+            elseif opt.Var == "BotColorIdx" then BotColorIdx = BotColorIdx + (isRight and 1 or -1); if BotColorIdx > #ColorPresets then BotColorIdx = 1 elseif BotColorIdx < 1 then BotColorIdx = #ColorPresets end
+            elseif opt.Var == "FriendColorIdx" then FriendColorIdx = FriendColorIdx + (isRight and 1 or -1); if FriendColorIdx > #ColorPresets then FriendColorIdx = 1 elseif FriendColorIdx < 1 then FriendColorIdx = #ColorPresets end
+            elseif opt.Var == "LookColorIdx" then LookColorIdx = LookColorIdx + (isRight and 1 or -1); if LookColorIdx > #ColorPresets then LookColorIdx = 1 elseif LookColorIdx < 1 then LookColorIdx = #ColorPresets end end
+        end
+        UpdateMenuVisual()
+    elseif input.UserInputType == Enum.UserInputType.MouseButton1 then
+        local mPos = UserInputService:GetMouseLocation()
+        for i, box in ipairs(MenuRender.Hitboxes) do
+            if mPos.X >= box.Min.X and mPos.X <= box.Max.X and mPos.Y >= box.Min.Y and mPos.Y <= box.Max.Y then
+                local opt = MenuOptions[i]
+                if opt.Type == "Toggle" then Config[opt.Var] = not Config[opt.Var]
+                elseif opt.Type == "Cycle" then
+                    if opt.Var == "PlayerColorIdx" then PlayerColorIdx = PlayerColorIdx + 1; if PlayerColorIdx > #ColorPresets then PlayerColorIdx = 1 end
+                    elseif opt.Var == "BotColorIdx" then BotColorIdx = BotColorIdx + 1; if BotColorIdx > #ColorPresets then BotColorIdx = 1 end
+                    elseif opt.Var == "FriendColorIdx" then FriendColorIdx = FriendColorIdx + 1; if FriendColorIdx > #ColorPresets then FriendColorIdx = 1 end
+                    elseif opt.Var == "LookColorIdx" then LookColorIdx = LookColorIdx + 1; if LookColorIdx > #ColorPresets then LookColorIdx = 1 end end
+                end
+                CurrentSelectedIdx = i
+                UpdateMenuVisual()
+                break
+            end
+        end
+    end
+end)
+
+local function CacheFriend(p)
+    task.spawn(function() pcall(function() if LocalPlayer:IsFriendsWith(p.UserId) then FriendCache[p.UserId] = true end end) end)
+end
+for _, p in ipairs(Players:GetPlayers()) do if p ~= LocalPlayer then CacheFriend(p) end end
+
+local panicConnection
+panicConnection = UserInputService.InputBegan:Connect(function(input)
+    if input.KeyCode == Enum.KeyCode.F8 then panicConnection:Disconnect(); if _G.CleanPhantomSuite then _G.CleanPhantomSuite() end end
+end)
+
+_G.CleanPhantomSuite = function()
+    Enabled = false; mainConnection:Disconnect(); inputConnection:Disconnect()
+    MenuRender.Background:Remove(); MenuRender.Title:Remove()
+    for i = 1, #MenuRender.Lines do MenuRender.Lines[i]:Remove(); MenuRender.Values[i]:Remove() end
+    for i = 1, #MenuRender.Corners do MenuRender.Corners[i]:Remove() end
+    for _, drawings in pairs(Player_Storage) do
+        pcall(function()
+            drawings.boxOutline:Remove(); drawings.box:Remove(); drawings.text:Remove(); drawings.healthBar:Remove(); drawings.hpText:Remove(); drawings.lookLine:Remove()
+            for j = 1, #drawings.bones do drawings.bones[j].Line:Remove() end
+        end)
+    end
+    table.clear(Player_Storage)
+    _G.CleanPhantomSuite = nil
+end
+
+InitMenu()
+UpdateMenuVisual()
